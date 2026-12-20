@@ -55,6 +55,9 @@ const WALL_SOFT: f32 = 1.5e-3;
 const BATH_TAU: f64 = 0.05;
 /// Fraction of the landing footprint that is incompressible paint.
 const HARD_CORE: f64 = 0.7;
+/// Share of its push a drop keeps however tired the bath, so that a
+/// forgiving drop still floats.
+const TIRED_KEEP: f64 = 0.1;
 /// Threads narrower than this are pinched off, cm: below the contour
 /// tolerance their shape is no longer tracked, and well below a printed
 /// pixel.
@@ -138,8 +141,9 @@ impl SimInput {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SinkReason {
-    /// The bath's surface pressure beats what the drop can push.
-    Crowded { landing: f32, bath: f32 },
+    /// The bath's surface pressure beats what the drop can push; `tired` of
+    /// it is from dispersant dissolved in the water.
+    Crowded { landing: f32, bath: f32, tired: f32 },
     /// The drop cannot thin out enough for the bath to hold it up.
     TooThick { float_fraction: f32 },
 }
@@ -147,7 +151,10 @@ pub enum SinkReason {
 impl SinkReason {
     pub fn explain(&self) -> String {
         match *self {
-            SinkReason::Crowded { landing, bath } => {
+            SinkReason::Crowded { landing, bath, tired } if tired >= 0.5 * bath => format!(
+                "Sank: the bath is tired ({bath:.1} mN/m, {tired:.1} of it from dispersant dissolved in the water) and this paint can only push {landing:.1}. Add dispersant or skim the bath."
+            ),
+            SinkReason::Crowded { landing, bath, .. } => {
                 format!("Sank: the surface is crowded ({bath:.1} mN/m) and this paint can only push {landing:.1}. Add dispersant.")
             }
             SinkReason::TooThick { float_fraction } => format!(
@@ -168,7 +175,8 @@ pub enum SimEvent {
 pub struct Settings {
     /// No sinking and no partial sinking.
     pub forgiving: bool,
-    /// Speed at which dispersant leaks off the films into the bath (1 = real).
+    /// Speed at which the drops' spare dispersant dissolves into the bath
+    /// and tires it (1 = real).
     pub tiring: f32,
     pub refine: RefineParams,
     /// Skip contours that sit in still water.
@@ -226,6 +234,8 @@ pub struct Planner {
     pub bath: BathParams,
     pub forgiving: bool,
     pub p_star: f64,
+    /// How tired the bath is, mN/m: see `BathState::tired`.
+    pub tired: f64,
 }
 
 impl Planner {
@@ -237,18 +247,23 @@ impl Planner {
         let mut v = v_ul * 1e-3;
         let p = self.p_star.max(1e-6);
         let r_of = |v: f64| (3.0 * v / std::f64::consts::TAU).cbrt();
-        let eos_of = |v: f64| {
+        let eos_of = |v: f64, pi_max: f64| {
             let r0 = r_of(v);
-            FilmEos { n, pi_max: film.pi_max as f64, k: film.k as f64, a_min: HARD_CORE * std::f64::consts::PI * r0 * r0 }
+            FilmEos { n, pi_max, k: film.k as f64, a_min: HARD_CORE * std::f64::consts::PI * r0 * r0 }
         };
-        let mut eos = eos_of(v);
         let a_land = |v: f64| std::f64::consts::PI * r_of(v).powi(2);
-        let landing = eos.pressure(a_land(v));
+        let landing = eos_of(v, film.pi_max as f64).pressure(a_land(v));
+        // A tired bath has already brought the tension part of the way to
+        // the floor this drop could take it to, so it has that much less to
+        // push with. (Forgiving drops keep a little, so they still float.)
+        let tired = self.tired;
+        let pi_max = (film.pi_max as f64 - tired).max(TIRED_KEEP * film.pi_max as f64);
+        let mut eos = eos_of(v, pi_max);
         let mut sinks = None;
         let mut sank_fraction = 0.0f32;
         if !self.forgiving {
-            if landing <= p {
-                sinks = Some(SinkReason::Crowded { landing: landing as f32, bath: p as f32 });
+            if landing - tired <= p {
+                sinks = Some(SinkReason::Crowded { landing: landing as f32, bath: (p + tired) as f32, tired: tired as f32 });
             } else {
                 let a_soft = eos.a_eq(p);
                 let h_max = self.bath.h_max as f64;
@@ -260,7 +275,7 @@ impl Planner {
                     } else {
                         sank_fraction = 1.0 - frac;
                         v = v_float;
-                        eos = eos_of(v);
+                        eos = eos_of(v, pi_max);
                     }
                 }
             }
@@ -377,7 +392,7 @@ impl Simulation {
     }
 
     /// Lays paper on the bath and lifts it: every film goes with the sheet.
-    /// What the films leaked into the bath stays behind.
+    /// What dissolved into the bath stays behind.
     pub fn lift(&mut self) {
         let bath_state = self.bath_state.clone();
         self.skim();
@@ -439,7 +454,7 @@ impl Simulation {
 
     /// What the UI needs to predict drops without the simulation.
     pub fn planner(&self) -> Planner {
-        Planner { bath: self.bath.clone(), forgiving: self.settings.forgiving, p_star: self.p_star }
+        Planner { bath: self.bath.clone(), forgiving: self.settings.forgiving, p_star: self.p_star, tired: self.bath_state.tired() }
     }
 
     /// Lands a batch of drops. Each drop opens its landing disc with the exact
@@ -450,6 +465,11 @@ impl Simulation {
         let planner = self.planner();
         for d in drops {
             let plan = planner.plan(&d.paint, d.volume_ul);
+            // The dispersant its film can't hold dissolves into the bath,
+            // floating or not.
+            let film = d.paint.film();
+            let spare = (d.volume_ul * film.volume_mult).max(0.05) as f64 * film.spare_per_ul as f64;
+            self.bath_state.spare(spare, film.desorb);
             let m = plan.r_land + 4.0 * WALL_SOFT;
             let pos = V2::new(d.pos.x.clamp(m, TRAY_W - m), d.pos.y.clamp(m, TRAY_H - m));
             match plan.sinks {
@@ -627,20 +647,6 @@ impl Simulation {
         });
     }
 
-    fn desorb(&mut self, dt: f32) {
-        if self.settings.tiring <= 0.0 {
-            return;
-        }
-        let mut leaked = 0.0;
-        for r in self.regions.iter_mut() {
-            let rate = dt as f64 * self.settings.tiring as f64 / r.film.desorb as f64;
-            let dn = r.eos.n * (1.0 - (-rate).exp());
-            r.eos.n -= dn;
-            leaked += dn;
-        }
-        self.bath_state.gas += leaked * GAS_PER_SURFACTANT;
-    }
-
     /// Advances the simulation by one frame.
     pub fn step(&mut self, frame_dt: f32, input: &SimInput) {
         let t_start = Instant::now();
@@ -650,7 +656,7 @@ impl Simulation {
         }
         let landed = self.land_batch(&input.drops);
         self.refresh_areas();
-        self.desorb(frame_dt);
+        self.bath_state.dissolve(frame_dt as f64, self.settings.tiring as f64);
 
         // Decide whether anything is moving enough to need a solve this frame.
         let forcing = !input.tines.is_empty() || !input.wind.is_empty() || self.bath.drafts > 0.0;
@@ -1188,5 +1194,70 @@ mod tests {
             sim.regions.iter().flat_map(|r| r.contour.pts.clone()).collect::<Vec<V2>>()
         };
         assert_eq!(go(), go());
+    }
+}
+
+#[cfg(test)]
+mod sitting {
+    use super::*;
+    use bath::BathKind;
+    use paint::{Dispersant, Pigment};
+
+    fn ring_of_rings(sim: &mut Simulation, inks: [usize; 2]) {
+        let tips: Vec<V2> = (0..6)
+            .map(|k| {
+                let a = k as f32 / 6.0 * std::f32::consts::TAU;
+                V2::new(25.0 + 8.0 * a.cos(), 17.5 + 8.0 * a.sin())
+            })
+            .chain([V2::new(25.0, 17.5)])
+            .collect();
+        for round in 0..6 {
+            let p = Arc::new(Paint::presets()[inks[round % 2]].clone());
+            let drops = tips.iter().map(|&pos| DropRequest { pos, volume_ul: 3.0, paint: p.clone() }).collect();
+            sim.step(1.0 / 60.0, &SimInput { drops, ..Default::default() });
+            for _ in 0..18 {
+                sim.step(1.0 / 60.0, &SimInput::default());
+            }
+        }
+    }
+
+    #[test]
+    fn a_pattern_left_alone_keeps_its_shape() {
+        // Films keep the dispersant that holds them open: a bath tiring
+        // around them must not squeeze them back into threads.
+        let mut sim = Simulation::new(BathParams::preset(BathKind::Carrageenan), 1);
+        sim.settings.tiring = 4.0;
+        ring_of_rings(&mut sim, [0, 2]);
+        for _ in 0..200 {
+            sim.step(0.1, &SimInput::default());
+        }
+        let settled: Vec<f64> = sim.regions.iter().map(|r| r.area_vis).collect();
+        for _ in 0..3000 {
+            sim.step(0.1, &SimInput::default());
+        }
+        assert!(sim.bath_state.tired() > 0.05, "the spare gall never tired the bath: {}", sim.bath_state.tired());
+        for (i, (r, a)) in sim.regions.iter().zip(&settled).enumerate() {
+            assert!((r.area_vis / a - 1.0).abs() < 0.03, "film {i} went from {a:.3} to {:.3} cm2 sitting still", r.area_vis);
+        }
+    }
+
+    #[test]
+    fn a_tired_bath_gives_new_drops_less_push() {
+        let mut sim = Simulation::new(BathParams::preset(BathKind::Carrageenan), 1);
+        let gall = Paint::presets()[0].clone();
+        let fresh = sim.planner().plan(&gall, 3.0);
+        sim.bath_state.dissolved = bath::TIRED_HALF;
+        let planner = sim.planner();
+        assert!((planner.tired - 3.0).abs() < 1e-9, "tired {}", planner.tired);
+        let tired = planner.plan(&gall, 3.0);
+        assert!(tired.sinks.is_none());
+        assert!(tired.r_settle < 0.95 * fresh.r_settle, "{} vs {} fresh", tired.r_settle, fresh.r_settle);
+        let plain = Paint::new(Pigment { binder: 0.0, ..gall.pigment.clone() }, 0.5, Dispersant::None, 0.0);
+        match planner.plan(&plain, 3.0).sinks {
+            Some(SinkReason::Crowded { tired, .. }) => assert!(tired > 2.9),
+            other => panic!("plain paint floated on a tired bath: {other:?}"),
+        }
+        sim.skim();
+        assert_eq!(sim.planner().tired, 0.0);
     }
 }

@@ -158,7 +158,8 @@ pub struct DispersantProps {
     pub pi_cap: f32,
     /// Langmuir constant (surfactant per cm^2 at half saturation).
     pub k: f32,
-    /// Time for the film to lose 63% of its surfactant to the bath, s.
+    /// Time for 63% of the spare dispersant a drop brings to dissolve
+    /// into the bath, s.
     pub desorb: f32,
     pub blurb: &'static str,
 }
@@ -173,21 +174,21 @@ impl Dispersant {
                 pi_cap: 25.0,
                 k: 1.0,
                 desorb: 300.0,
-                blurb: "The classic. Strong, but it leaks into the bath within minutes.",
+                blurb: "The classic. Strong, and what the film can't hold dissolves into the bath within minutes, tiring it.",
             },
             Dispersant::PhotoFlo => DispersantProps {
                 name: "Photo-Flo",
                 pi_cap: 35.0,
                 k: 0.6,
                 desorb: 900.0,
-                blurb: "Synthetic wetting agent. Very strong and long-lasting; easy to overdo.",
+                blurb: "Synthetic wetting agent. Very strong and slow to dissolve; easy to overdo.",
             },
             Dispersant::PineResin => DispersantProps {
                 name: "Pine resin",
                 pi_cap: 18.0,
                 k: 1.5,
                 desorb: 200.0,
-                blurb: "Gentle and quick to fade. The traditional suminagashi spreader.",
+                blurb: "Gentle, and quick to dissolve into the bath. The traditional suminagashi spreader.",
             },
             Dispersant::None => DispersantProps {
                 name: "None",
@@ -222,6 +223,8 @@ const DOSE_HALF: f32 = 0.3;
 /// Surfactant per microlitre per unit dose, and from the binder alone.
 const N_PER_UL_DOSE: f32 = 0.09;
 const N_PER_UL_BASE: f32 = 0.0015;
+/// Spare dispersant in a drop for each unit its film holds.
+const SPARE: f32 = 1.0;
 
 /// Film parameters derived from a paint recipe.
 #[derive(Clone, Copy, Debug)]
@@ -230,6 +233,10 @@ pub struct FilmParams {
     pub k: f32,
     /// Surfactant carried per microlitre of paint.
     pub n_per_ul: f32,
+    /// Dispersant per microlitre beyond what the film holds; it dissolves
+    /// into the bath and tires it.
+    pub spare_per_ul: f32,
+    /// Time for 63% of the spare dispersant to dissolve, s.
     pub desorb: f32,
     /// Multiplier on the bath's spreading time.
     pub tau_mult: f32,
@@ -255,6 +262,7 @@ impl Paint {
             pi_max: PI0 + glue * BINDER_PI + d.pi_cap * sat,
             k: d.k,
             n_per_ul: if d.pi_cap > 0.0 { g * N_PER_UL_DOSE + base } else { base },
+            spare_per_ul: if d.pi_cap > 0.0 { g * N_PER_UL_DOSE * SPARE } else { 0.0 },
             desorb: d.desorb,
             tau_mult: 1.0 + 3.0 * b,
             volume_mult: 0.7 + 0.6 * b,

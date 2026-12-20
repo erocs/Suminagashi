@@ -899,7 +899,7 @@ impl App {
         );
         let film = p.film();
         let plan = self.planner.plan(&p, self.drop_ul);
-        ui.label(format!("Pushes up to {:.1} mN/m (bath now {:.2})", film.pi_max, self.planner.p_star));
+        ui.label(format!("Pushes up to {:.1} mN/m (bath now {:.2})", film.pi_max, self.planner.p_star + self.planner.tired));
         match plan.sinks {
             Some(reason) => {
                 ui.colored_label(Color32::from_rgb(220, 80, 70), reason.explain());
@@ -1037,7 +1037,9 @@ impl App {
         }
         if ui
             .add(egui::Slider::new(&mut self.tiring, 0.0..=4.0).text("bath tires"))
-            .on_hover_text("How fast dispersant leaks off the films into the bath, raising its surface pressure (1 = real)")
+            .on_hover_text(
+                "How fast the dispersant a drop brings beyond what its film holds dissolves into the bath (1 = real). A tired bath gives later drops less to push with; skim it to start fresh.",
+            )
             .changed()
         {
             self.engine.send(Cmd::Tiring(self.tiring));
@@ -1136,10 +1138,15 @@ impl App {
         ui.heading("Surface");
         let r = &self.readouts;
         let ceiling = self.paint().film().pi_max as f64;
-        ui.add(egui::ProgressBar::new((r.p_star / ceiling.max(0.1)) as f32).text(format!("P* {:.2} of {:.1} mN/m", r.p_star, ceiling)))
-            .on_hover_text(
-                "Surface pressure of the bath against the most the selected paint can push. When the bar fills, its drops sink.",
-            );
+        let tired = self.planner.tired;
+        let text = if tired >= 0.005 {
+            format!("P* {:.2} + tired {:.2} of {:.1} mN/m", r.p_star, tired, ceiling)
+        } else {
+            format!("P* {:.2} of {:.1} mN/m", r.p_star, ceiling)
+        };
+        ui.add(egui::ProgressBar::new(((r.p_star + tired) / ceiling.max(0.1)) as f32).text(text)).on_hover_text(
+            "Surface pressure of the bath, and how much dispersant dissolved in the water has tired it, against the most the selected paint can push. When the bar fills, its drops sink.",
+        );
         egui::Grid::new("readouts").num_columns(2).show(ui, |ui| {
             ui.label("covered");
             ui.label(format!("{:.0}%", r.coverage * 100.0));
