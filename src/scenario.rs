@@ -15,7 +15,7 @@ use crate::sim::{DropRequest, SimEvent, SimInput, Simulation, Stats, WindBlob, t
 use std::sync::Arc;
 use std::time::Instant;
 
-pub const NAMES: [&str; 7] = ["rings", "breath", "battal", "gelgit-comb", "bouquet", "sink", "pale"];
+pub const NAMES: [&str; 8] = ["rings", "breath", "battal", "gelgit-comb", "bouquet", "spiral", "sink", "pale"];
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -215,6 +215,14 @@ fn script(name: &str) -> Result<Script, String> {
             gelgit(&mut s, Heading::Right, 2.5);
             gelgit(&mut s, Heading::Down, 2.5);
             comb(&mut s, CombSpec { spacing: 2.2, wave_amp: 1.1, wave_len: 7.0, ..Default::default() }, Heading::Right);
+            s.wait(1.0);
+            s
+        }
+        "spiral" => {
+            let mut s = Script::new(BathKind::Carrageenan, 6);
+            battal(&mut s);
+            let speed = s.sim.bath.tool_speed * 0.8;
+            s.tool(ToolRun::stylus(tools::spiral_path(tray_size(), 2.5, 1.5), speed, 0.1));
             s.wait(1.0);
             s
         }

@@ -725,14 +725,10 @@ impl App {
         }
         self.comb_spacing(ui);
         ui.add_space(4.0);
-        if ui
-            .add_enabled(!busy, egui::Button::new("Spiral"))
-            .on_hover_text("Şal / bülbül yuvası: a spiral from the centre, its turns a line pitch apart")
-            .clicked()
-        {
-            let r = 0.5 * tray.y - 1.5;
-            let turns = (r / self.macro_pitch).max(1.0);
-            let path = tools::spiral_path(tray * 0.5, r, turns);
+        let tip = "Şal / bülbül yuvası: a spiral from the centre out to the walls, then once around the tray. Its turns \
+                   are a line pitch apart top to bottom, wider side to side.";
+        if ui.add_enabled(!busy, egui::Button::new("Spiral")).on_hover_text(tip).clicked() {
+            let path = tools::spiral_path(tray, self.macro_pitch, 1.5);
             self.start_macro(ToolRun::stylus(path, speed, self.stylus_radius));
         }
     }
