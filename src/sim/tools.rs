@@ -189,17 +189,83 @@ pub fn gelgit(tray: V2, pitch: f32, margin: f32, heading: Heading, speed: f32, r
     let (a, b) = heading.run(len, margin);
     let path = vec![heading.at(a, first), heading.at(b, first), heading.at(b, first + pitch), heading.at(a, first + pitch)];
     let offsets = (0..pins).map(|k| 2.0 * pitch * k as f32).collect();
-    ToolRun { player: PathPlayer::new(path), speed, teeth: Teeth::Pins { offsets, radius }, axis: heading.side() }
+    ToolRun::new(path, speed, Teeth::Pins { offsets, radius }, heading.side())
 }
 
-/// An outward spiral from the tray's centre (şal and bülbül yuvası
-/// patterns), its turns `pitch` apart across the tray's short side.
-/// `size` is how far out it goes: at 1 it grows from round at the centre to
-/// the shape of the tray, `margin` in from every wall, its turns wider
-/// along the long side; smaller spirals are smaller and rounder. It ends
-/// with a lap around its outer edge, as a spiral left open would stop short
-/// of it on some sides.
-pub fn spiral_path(tray: V2, pitch: f32, margin: f32, size: f32) -> Vec<V2> {
+/// An outward Archimedean spiral from the tray's centre (şal and bülbül
+/// yuvası patterns), its turns `pitch` apart. `size` 1 takes it out to the
+/// tray's corners, `margin` in from the walls. Where it would pass a wall
+/// the stylus lifts and comes down again where it comes back in, so it is a
+/// list of strokes.
+pub fn spiral_path(tray: V2, pitch: f32, margin: f32, size: f32) -> Vec<Vec<V2>> {
+    const PER_TURN: f32 = 360.0;
+    let c = tray * 0.5;
+    let half = c - V2::new(margin, margin);
+    let r_max = half.len() * size.clamp(0.02, 1.0);
+    let turns = (r_max / pitch).max(1.0);
+    let steps = (turns * PER_TURN).ceil() as usize;
+    let points = (0..=steps).map(|i| {
+        let t = i as f32 / steps as f32;
+        let a = t * turns * std::f32::consts::TAU;
+        c + V2::new(a.cos(), a.sin()) * (t * r_max)
+    });
+    clip_strokes(points, c - half, c + half)
+}
+
+/// The parts of a polyline inside the box `lo`..`hi`.
+fn clip_strokes(points: impl IntoIterator<Item = V2>, lo: V2, hi: V2) -> Vec<Vec<V2>> {
+    let mut strokes = Vec::new();
+    let mut cur: Vec<V2> = Vec::new();
+    let mut prev: Option<V2> = None;
+    for p in points {
+        if let Some(q) = prev {
+            match clip_segment(q, p, lo, hi) {
+                Some((t0, t1)) => {
+                    if cur.is_empty() {
+                        cur.push(q.lerp(p, t0));
+                    }
+                    cur.push(q.lerp(p, t1));
+                    if t1 < 1.0 {
+                        strokes.push(std::mem::take(&mut cur));
+                    }
+                }
+                None if !cur.is_empty() => strokes.push(std::mem::take(&mut cur)),
+                None => {}
+            }
+        }
+        prev = Some(p);
+    }
+    strokes.push(cur);
+    strokes.retain(|s| s.windows(2).map(|w| w[0].dist(w[1])).sum::<f32>() > 1e-3);
+    strokes
+}
+
+/// The part of segment `a`-`b` inside the box `lo`..`hi`, as fractions
+/// along it (Liang–Barsky).
+fn clip_segment(a: V2, b: V2, lo: V2, hi: V2) -> Option<(f32, f32)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-d.x, a.x - lo.x), (d.x, hi.x - a.x), (-d.y, a.y - lo.y), (d.y, hi.y - a.y)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+/// Rings from the tray's centre, one running into the next, `pitch` apart
+/// across the tray's short side. `size` is how far out they go: at 1 they
+/// grow from round at the centre to a rounded rectangle `margin` in from
+/// every wall, wider apart along the long side; smaller ones are smaller and
+/// rounder. It ends with a lap around its outer edge, as rings left open
+/// would stop short of it on some sides.
+pub fn round_rect_path(tray: V2, pitch: f32, margin: f32, size: f32) -> Vec<V2> {
     const PER_TURN: usize = 360;
     let size = size.clamp(0.02, 1.0);
     let c = tray * 0.5;
@@ -233,7 +299,7 @@ pub fn comb_pass(tray: V2, margin: f32, heading: Heading, speed: f32, spec: Comb
     let first = 0.5 * (width - (n - 1) as f32 * spec.spacing);
     let (a, b) = heading.run(len, margin);
     let path = vec![heading.at(a, first), heading.at(b, first)];
-    ToolRun { player: PathPlayer::new(path), speed, teeth: Teeth::Comb(spec), axis: heading.side() }
+    ToolRun::new(path, speed, Teeth::Comb(spec), heading.side())
 }
 
 /// Walks a polyline at a fixed speed.
@@ -284,15 +350,6 @@ impl PathPlayer {
         let l = a.dist(b).max(1e-9);
         a.lerp(b, self.along / l)
     }
-
-    /// Direction of the current segment.
-    pub fn dir(&self) -> V2 {
-        let i = self.seg.min(self.path.len().saturating_sub(2));
-        if self.path.len() < 2 {
-            return V2::new(1.0, 0.0);
-        }
-        (self.path[i + 1] - self.path[i]).norm()
-    }
 }
 
 /// What a [`ToolRun`] drags through the bath.
@@ -309,6 +366,8 @@ enum Teeth {
 #[derive(Clone, Debug)]
 pub struct ToolRun {
     player: PathPlayer,
+    /// Strokes still to come, last first; the tool lifts between them.
+    rest: Vec<Vec<V2>>,
     /// cm/s
     pub speed: f32,
     teeth: Teeth,
@@ -317,19 +376,36 @@ pub struct ToolRun {
 }
 
 impl ToolRun {
+    fn new(path: Vec<V2>, speed: f32, teeth: Teeth, axis: V2) -> Self {
+        ToolRun { player: PathPlayer::new(path), rest: Vec::new(), speed, teeth, axis }
+    }
+
     /// A single stylus following `path`.
     pub fn stylus(path: Vec<V2>, speed: f32, radius: f32) -> Self {
-        let player = PathPlayer::new(path);
-        let axis = player.dir().perp();
-        ToolRun { player, speed, teeth: Teeth::Pins { offsets: vec![0.0], radius }, axis }
+        Self::strokes(vec![path], speed, radius)
+    }
+
+    /// A single stylus drawing `strokes` in turn, lifted between them.
+    pub fn strokes(mut strokes: Vec<Vec<V2>>, speed: f32, radius: f32) -> Self {
+        strokes.reverse();
+        let first = strokes.pop().unwrap_or_default();
+        let mut run = Self::new(first, speed, Teeth::Pins { offsets: vec![0.0], radius }, V2::new(0.0, 1.0));
+        run.rest = strokes;
+        run
     }
 
     pub fn done(&self) -> bool {
-        self.player.done()
+        self.player.done() && self.rest.is_empty()
     }
 
     /// The tines' moves over the next `dt` seconds.
     pub fn frame(&mut self, dt: f32, tray: V2) -> Vec<TineMove> {
+        if self.player.done()
+            && let Some(next) = self.rest.pop()
+        {
+            // Lift, and come down at the start of the next stroke.
+            self.player = PathPlayer::new(next);
+        }
         let a0 = self.player.pos();
         let t0 = self.player.travelled;
         let a1 = self.player.advance(self.speed * dt);
@@ -425,11 +501,66 @@ mod tests {
     }
 
     #[test]
-    fn the_spiral_fills_the_tray_or_as_much_as_asked() {
+    fn a_small_spiral_is_round_with_turns_a_pitch_apart() {
+        let c = TRAY * 0.5;
+        for pitch in [0.8, 2.5] {
+            let strokes = spiral_path(TRAY, pitch, 1.5, 0.4);
+            assert_eq!(strokes.len(), 1, "{pitch}: a spiral this small never meets a wall");
+            let path = &strokes[0];
+            assert!(path[0].dist(c) < 1e-4);
+            // Each point a pitch further out than the one a turn before.
+            let r: Vec<f32> = path.iter().map(|p| p.dist(c)).collect();
+            let turn = (path.len() - 1) as f32 / (r[r.len() - 1] / pitch);
+            let k = turn.round() as usize;
+            for i in 0..r.len() - k {
+                assert!((r[i + k] - r[i] - pitch).abs() < 0.01 * pitch, "{pitch}: {} then {}", r[i], r[i + k]);
+            }
+            let reach = 0.4 * (c - V2::new(1.5, 1.5)).len();
+            assert!((r[r.len() - 1] - reach).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_full_spiral_reaches_the_corners_lifting_at_the_walls() {
+        let c = TRAY * 0.5;
+        let (lo, hi) = (V2::new(1.5, 1.5), TRAY - V2::new(1.5, 1.5));
+        for pitch in [0.8, 2.5, 6.0] {
+            let strokes = spiral_path(TRAY, pitch, 1.5, 1.0);
+            assert!(strokes.len() > 2, "{pitch}: it never met a wall");
+            for s in &strokes {
+                for p in s {
+                    assert!(p.x > lo.x - 1e-3 && p.y > lo.y - 1e-3 && p.x < hi.x + 1e-3 && p.y < hi.y + 1e-3, "{p:?}");
+                }
+                // Each stroke but the first starts and ends on a wall.
+                for &p in [s[0], s[s.len() - 1]].iter().filter(|p| p.dist(c) > 1.0) {
+                    let wall = [p.x - lo.x, hi.x - p.x, p.y - lo.y, hi.y - p.y].into_iter().fold(f32::INFINITY, f32::min);
+                    assert!(wall < 1e-3 || p == strokes.last().unwrap()[strokes.last().unwrap().len() - 1], "{p:?}");
+                }
+            }
+            for k in [lo, V2::new(hi.x, lo.y), V2::new(lo.x, hi.y), hi] {
+                let near = strokes.iter().flatten().map(|p| p.dist(k)).fold(f32::INFINITY, f32::min);
+                assert!(near < pitch, "{pitch}: {near} cm short of the corner {k:?}");
+            }
+            // The stylus lifts between strokes: the run's moves stay inside.
+            let mut run = ToolRun::strokes(strokes, 30.0, 0.1);
+            let mut drawn = 0.0;
+            while !run.done() {
+                for m in run.frame(1.0 / 60.0, TRAY) {
+                    let mid = m.p0.mid(m.p1);
+                    assert!(mid.x > lo.x - 0.6 && mid.y > lo.y - 0.6 && mid.x < hi.x + 0.6 && mid.y < hi.y + 0.6, "{m:?}");
+                    drawn += m.p0.dist(m.p1);
+                }
+            }
+            assert!(drawn > 0.0);
+        }
+    }
+
+    #[test]
+    fn the_round_rectangle_fills_the_tray_or_as_much_as_asked() {
         let c = TRAY * 0.5;
         let (half, m) = (c - V2::new(1.5, 1.5), 1.5);
         for (pitch, size) in [(0.8, 1.0), (2.5, 1.0), (6.0, 1.0), (2.5, 0.6), (1.0, 0.25)] {
-            let path = spiral_path(TRAY, pitch, m, size);
+            let path = round_rect_path(TRAY, pitch, m, size);
             assert!(path[0].dist(c) < 1e-4);
             // Out to its size on every side, centred, never further.
             let (mut lo, mut hi) = (TRAY, V2::ZERO);
