@@ -192,6 +192,17 @@ pub fn gelgit(tray: V2, pitch: f32, margin: f32, heading: Heading, speed: f32, r
     ToolRun::new(path, speed, Teeth::Pins { offsets, radius }, heading.side())
 }
 
+/// Where the tips of a row of `n` pipettes `gap` apart hang, centred on
+/// `center` and turned `angle` degrees from lying left to right (clockwise
+/// on screen, as the tray's y runs down).
+pub fn pipette_tips(center: V2, n: usize, gap: f32, angle: f32) -> Vec<V2> {
+    let n = n.max(1);
+    let a = angle.to_radians();
+    let along = V2::new(a.cos(), a.sin());
+    let mid = 0.5 * (n - 1) as f32;
+    (0..n).map(|k| center + along * ((k as f32 - mid) * gap)).collect()
+}
+
 /// An outward Archimedean spiral from the tray's centre (şal and bülbül
 /// yuvası patterns), its turns `pitch` apart. `size` 1 takes it out to the
 /// tray's corners, `margin` in from the walls. Where it would pass a wall
@@ -498,6 +509,27 @@ mod tests {
         assert!(ts[0] >= 1.0 - 1e-3 && ts[0] < 3.0, "{ts:?}");
         assert!(*ts.last().unwrap() <= TRAY.y - 1.0 + 1e-3, "{ts:?}");
         assert_eq!(ts.len(), 17);
+    }
+
+    #[test]
+    fn pipettes_hang_in_a_row_centred_on_the_cursor() {
+        let c = V2::new(20.0, 15.0);
+        assert_eq!(pipette_tips(c, 1, 5.0, 33.0), vec![c]);
+        for (n, gap, angle) in [(2, 1.0, 0.0), (4, 3.0, 0.0), (5, 2.5, 90.0), (7, 0.5, 135.0)] {
+            let tips = pipette_tips(c, n, gap, angle);
+            assert_eq!(tips.len(), n);
+            let mean = tips.iter().fold(V2::ZERO, |m, &t| m + t) / n as f32;
+            assert!(mean.dist(c) < 1e-4, "{n} tips centred on {mean:?}");
+            let a = angle.to_radians();
+            for w in tips.windows(2) {
+                let d = w[1] - w[0];
+                assert!((d.len() - gap).abs() < 1e-4, "{d:?} apart");
+                assert!(d.dot(V2::new(a.cos(), a.sin())) > 0.0 && d.cross(V2::new(a.cos(), a.sin())).abs() < 1e-4);
+            }
+        }
+        // Upright, the row runs down the screen.
+        let up = pipette_tips(c, 3, 4.0, 90.0);
+        assert!((up[0] - V2::new(20.0, 11.0)).len() < 1e-4 && (up[2] - V2::new(20.0, 19.0)).len() < 1e-4, "{up:?}");
     }
 
     #[test]

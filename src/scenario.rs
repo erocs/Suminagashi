@@ -15,7 +15,7 @@ use crate::sim::{DropRequest, SimEvent, SimInput, Simulation, Stats, WindBlob, t
 use std::sync::Arc;
 use std::time::Instant;
 
-pub const NAMES: [&str; 9] = ["rings", "breath", "battal", "gelgit-comb", "bouquet", "spiral", "round-rect", "sink", "pale"];
+pub const NAMES: [&str; 10] = ["rings", "row-rings", "breath", "battal", "gelgit-comb", "bouquet", "spiral", "round-rect", "sink", "pale"];
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -106,8 +106,13 @@ impl Script {
     }
 
     fn drop(&mut self, pos: V2, volume_ul: f32, paint: &Arc<Paint>) {
-        let input = SimInput { drops: vec![DropRequest { pos, volume_ul, paint: paint.clone() }], ..Default::default() };
-        self.step(&input);
+        self.drops(&[pos], volume_ul, paint);
+    }
+
+    /// Drops from several pipettes at once.
+    fn drops(&mut self, at: &[V2], volume_ul: f32, paint: &Arc<Paint>) {
+        let drops = at.iter().map(|&pos| DropRequest { pos, volume_ul, paint: paint.clone() }).collect();
+        self.step(&SimInput { drops, ..Default::default() });
     }
 
     /// Flicks the brush `flicks` times at random spots over the tray, a frame
@@ -187,6 +192,22 @@ fn script(name: &str) -> Result<Script, String> {
         "rings" => {
             let mut s = Script::new(BathKind::Water, 1);
             rings(&mut s);
+            s
+        }
+        "row-rings" => {
+            // Five pipettes in a row, alternating sumi and clear: the ring sets
+            // grow into each other and flatten where they meet.
+            let mut s = Script::new(BathKind::Water, 7);
+            let sumi = Arc::new(preset("Sumi"));
+            let clear = Arc::new(preset("Clear"));
+            let tips = tools::pipette_tips(tray_size() * 0.5, 5, 8.5, 0.0);
+            for _ in 0..12 {
+                s.drops(&tips, 3.0, &sumi);
+                s.wait(0.3);
+                s.drops(&tips, 3.0, &clear);
+                s.wait(0.3);
+            }
+            s.wait(1.0);
             s
         }
         "breath" => {
