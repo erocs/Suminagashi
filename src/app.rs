@@ -643,6 +643,15 @@ impl App {
         });
     }
 
+    /// The comb's tooth spacing, shown with the Comb tool and with the
+    /// comb pattern; one setting for both.
+    fn comb_spacing(&mut self, ui: &mut egui::Ui) {
+        ui.add(egui::Slider::new(&mut self.comb.spacing, 0.4..=15.0).logarithmic(true).text("tooth spacing cm"))
+            .on_hover_text("The comb spans the tray, a tooth every spacing; wider spacing, fewer teeth.");
+        let tray = tray_size();
+        ui.label(format!("Teeth: {} pulling left or right, {} up or down", self.comb.teeth_across(tray.y), self.comb.teeth_across(tray.x)));
+    }
+
     fn tools_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tools");
         egui::Grid::new("tools").num_columns(2).spacing([4.0, 4.0]).show(ui, |ui| {
@@ -675,14 +684,7 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.stylus_radius, 0.04..=0.5).text("tip radius cm"));
             }
             Tool::Comb => {
-                ui.add(egui::Slider::new(&mut self.comb.spacing, 0.4..=6.0).text("spacing cm"))
-                    .on_hover_text("The comb spans the tray, a tooth every spacing; wider spacing, fewer teeth.");
-                let tray = tray_size();
-                ui.label(format!(
-                    "Teeth: {} pulling left or right, {} up or down",
-                    self.comb.teeth_across(tray.y),
-                    self.comb.teeth_across(tray.x)
-                ));
+                self.comb_spacing(ui);
                 ui.add(egui::Slider::new(&mut self.comb.radius, 0.04..=0.3).text("tooth radius cm"));
                 ui.add(egui::Slider::new(&mut self.comb.wave_amp, 0.0..=3.0).text("wave cm"))
                     .on_hover_text("Wiggle the comb side to side as it travels (bouquet / gelgit wave)");
@@ -696,36 +698,38 @@ impl App {
         ui.separator();
         ui.heading("Patterns");
         ui.label("Classic passes, run as tool paths. Esc stops.");
-        ui.add(egui::Slider::new(&mut self.macro_pitch, 0.8..=6.0).text("pitch cm"))
-            .on_hover_text("Distance between gel-git lines, and between the turns of the spiral");
         let tray = tray_size();
         let speed = self.bath.tool_speed * 0.8;
         let busy = self.readouts.macro_running;
-        egui::Grid::new("patterns").num_columns(5).spacing([4.0, 4.0]).show(ui, |ui| {
-            ui.label("Gel-git");
-            for h in Heading::ALL {
-                let tip = format!(
-                    "Come-go: lines a pitch apart, pulled {} and back in turn. A pin on every other line pulls {}, \
-                     the rake steps one line over and pulls back.",
-                    h.name(),
-                    h.name()
-                );
-                if arrow_button(ui, "Gel-git", h, !busy).on_hover_text(tip).clicked() {
-                    let run = tools::gelgit(tray, self.macro_pitch, 1.0, h, speed, self.stylus_radius);
-                    self.start_macro(run);
-                }
-            }
-            ui.end_row();
-            ui.label("Comb");
-            for h in Heading::ALL {
-                let tip = format!("One pass of the current comb {} the tray, wall to wall, its teeth centred across it", h.name());
-                if arrow_button(ui, "Comb", h, !busy).on_hover_text(tip).clicked() {
-                    self.start_macro(tools::comb_pass(tray, 0.8, h, speed * 0.7, self.comb));
-                }
-            }
-            ui.end_row();
-        });
-        if ui.add_enabled(!busy, egui::Button::new("Spiral")).on_hover_text("Şal / bülbül yuvası: a spiral from the centre").clicked() {
+        if let Some(h) = pattern_row(ui, "Gel-git", !busy, |h| {
+            format!(
+                "Come-go: lines a pitch apart, pulled {} and back in turn. A pin on every other line pulls {}, \
+                 the rake steps one line over and pulls back.",
+                h.name(),
+                h.name()
+            )
+        }) {
+            self.start_macro(tools::gelgit(tray, self.macro_pitch, 1.0, h, speed, self.stylus_radius));
+        }
+        ui.add(egui::Slider::new(&mut self.macro_pitch, 0.8..=15.0).logarithmic(true).text("line pitch cm"))
+            .on_hover_text("Distance between gel-git lines, and between the turns of the spiral");
+        ui.add_space(4.0);
+        if let Some(h) = pattern_row(ui, "Comb", !busy, |h| {
+            format!(
+                "One pass of the comb {} the tray, wall to wall, its teeth centred across it. \
+                 Tooth size and wave are set with the Comb tool.",
+                h.name()
+            )
+        }) {
+            self.start_macro(tools::comb_pass(tray, 0.8, h, speed * 0.7, self.comb));
+        }
+        self.comb_spacing(ui);
+        ui.add_space(4.0);
+        if ui
+            .add_enabled(!busy, egui::Button::new("Spiral"))
+            .on_hover_text("Şal / bülbül yuvası: a spiral from the centre, its turns a line pitch apart")
+            .clicked()
+        {
             let r = 0.5 * tray.y - 1.5;
             let turns = (r / self.macro_pitch).max(1.0);
             let path = tools::spiral_path(tray * 0.5, r, turns);
@@ -1423,6 +1427,23 @@ impl eframe::App for App {
     }
 }
 
+/// A pattern's name and its four direction buttons; the heading clicked.
+fn pattern_row(ui: &mut egui::Ui, name: &str, enabled: bool, tip: impl Fn(Heading) -> String) -> Option<Heading> {
+    let mut hit = None;
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(56.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(56.0);
+            ui.label(name);
+        });
+        for h in Heading::ALL {
+            if arrow_button(ui, name, h, enabled).on_hover_text(tip(h)).clicked() {
+                hit = Some(h);
+            }
+        }
+    });
+    hit
+}
+
 /// A button with an arrow drawn on it pointing `heading`; the default font
 /// has no arrow glyphs.
 fn arrow_button(ui: &mut egui::Ui, what: &str, heading: Heading, enabled: bool) -> egui::Response {
@@ -1594,6 +1615,19 @@ mod tests {
         h.key_press(egui::Key::Escape);
         wait(&mut h, 0.2);
         assert!(!h.state().readouts.macro_running, "Esc did not stop the gel-git");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        wait(&mut h, 0.3);
+
+        // A wide comb pulled down: its teeth follow the spacing.
+        h.state_mut().comb.spacing = 10.0;
+        h.get_by_label("Comb down").click();
+        wait(&mut h, 0.3);
+        let st = h.state();
+        assert!(st.readouts.macro_running, "the comb pass did not start");
+        assert_eq!(st.tines.len(), (tray.x / 10.0) as usize, "teeth {:?}", st.tines);
+        save(&mut h, "5c_wide_comb");
+        h.key_press(egui::Key::Escape);
+        wait(&mut h, 0.2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         wait(&mut h, 0.3);
 

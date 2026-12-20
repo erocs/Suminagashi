@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_comb_pass_spans_the_tray_centred() {
-        for spacing in [0.4, 1.5, 2.2, 3.3, 6.0] {
+        for spacing in [0.4, 1.5, 2.2, 3.3, 6.0, 10.0, 15.0] {
             for h in Heading::ALL {
                 let spec = CombSpec { spacing, ..Default::default() };
                 let width = h.extent(TRAY).1;
@@ -406,8 +406,8 @@ mod tests {
 
     #[test]
     fn gelgit_pulls_every_line_once_each_way_in_turn() {
-        for h in Heading::ALL {
-            let mut run = gelgit(TRAY, 2.5, 1.0, h, 20.0, 0.1);
+        for (pitch, h) in [0.8, 2.5, 7.0, 15.0].into_iter().flat_map(|p| Heading::ALL.map(|h| (p, h))) {
+            let mut run = gelgit(TRAY, pitch, 1.0, h, 20.0, 0.1);
             let side = h.side();
             // The way the arrow points.
             let fwd = h.dir();
@@ -438,7 +438,7 @@ mod tests {
             let (len, width) = h.extent(TRAY);
             assert_eq!(lines.len() % 2, 0, "{h:?}");
             assert_eq!(sweeps, lines.len() / 2, "{h:?}: a pin for every other line");
-            assert!(lines.len() as f32 * 2.5 > width - 2.0 - 2.5 * 2.0, "{h:?}: {} lines", lines.len());
+            assert!(lines.len() as f32 * pitch > width - 2.0 - pitch * 2.0, "{h:?} {pitch}: {} lines", lines.len());
             for (k, &(c, along)) in lines.iter().enumerate() {
                 assert!(c > 0.5 && c < width - 0.5, "{h:?}: line at {c}");
                 let want = if k % 2 == 0 { 1.0 } else { -1.0 } * (len - 2.0);
