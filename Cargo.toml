@@ -27,5 +27,17 @@ opt-level = 3
 [profile.release]
 debug = "line-tables-only"
 
+# A stripped build to hand out, into target/dist. Build it with dist.ps1, which
+# also keeps your home folder's path out of the binary. No debug info or
+# symbols, and whole-program optimisation for a smaller, slightly faster
+# binary; slower to build than release. (On Windows the symbols were never in
+# the exe: they go to the .pdb beside it, which you don't ship.)
+[profile.dist]
+inherits = "release"
+debug = false
+strip = true
+lto = true
+codegen-units = 1
+
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["wgpu", "eframe"] }

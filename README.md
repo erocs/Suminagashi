@@ -46,6 +46,20 @@ cargo run --release
 The release build is the one to use: the simulation runs on the CPU and is
 slow without optimisation.
 
+### A build to hand out
+
+```powershell
+.\dist.ps1
+```
+
+This builds `target\dist\suminagashi.exe` with the `dist` profile:
+no debug info or symbols, with whole-program optimisation. It takes several
+minutes. The C runtime is linked in, so the exe doesn't need the Visual C++
+Redistributable. The script also rewrites the source paths that Rust puts into
+panic messages, so the exe doesn't contain your home folder or user name. Share
+the exe on its own; the `.pdb` beside it holds the symbols and is only for
+reading crash reports.
+
 ## Using it
 
 ### Tools
