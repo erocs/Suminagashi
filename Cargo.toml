@@ -1,0 +1,31 @@
+[package]
+name = "suminagashi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A physical simulation of Ebru and Suminagashi paper marbling: floating immiscible ink films, dispersant-driven surface pressure, a viscous bath, and tools that work through the fluid."
+
+[dependencies]
+eframe = "0.37.0"
+bytemuck = { version = "1.25", features = ["derive"] }
+rayon = "1.12"
+rustdct = "0.7"
+fastrand = "2.5"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+rfd = "0.18.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+flate2 = "1.1"
+pollster = "1.0"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+debug = "line-tables-only"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "eframe"] }

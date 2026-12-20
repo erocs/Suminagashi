@@ -1,0 +1,451 @@
+//! Tool models: the stylus follower, comb geometry, macro paths, and the
+//! slow air drafts that drift across an open water bath.
+
+use super::TineMove;
+use super::geom::V2;
+
+/// A tine dragged through a viscous bath cannot keep up with a fast mouse:
+/// it chases the cursor at a bounded speed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Follower {
+    pub pos: V2,
+}
+
+impl Follower {
+    pub fn new(pos: V2) -> Self {
+        Follower { pos }
+    }
+
+    /// Moves toward `target`; returns (start, end) positions for this frame.
+    pub fn chase(&mut self, target: V2, max_speed: f32, dt: f32) -> (V2, V2) {
+        let p0 = self.pos;
+        let d = target - p0;
+        let step = max_speed * dt;
+        let l = d.len();
+        self.pos = if l <= step { target } else { p0 + d * (step / l) };
+        (p0, self.pos)
+    }
+}
+
+/// A comb as wide as the tray: teeth every `spacing` all the way across,
+/// none closer than half a spacing to a wall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CombSpec {
+    /// Distance between teeth, cm.
+    pub spacing: f32,
+    /// Tooth radius, cm.
+    pub radius: f32,
+    /// Side-to-side wave while combing, cm. Zero for a straight pass.
+    pub wave_amp: f32,
+    /// Wavelength of that wave along the pass, cm.
+    pub wave_len: f32,
+}
+
+impl Default for CombSpec {
+    fn default() -> Self {
+        CombSpec { spacing: 1.5, radius: 0.08, wave_amp: 0.0, wave_len: 6.0 }
+    }
+}
+
+impl CombSpec {
+    /// Teeth of a comb centred across a tray `width` wide.
+    pub fn teeth_across(&self, width: f32) -> usize {
+        ((width / self.spacing).floor() as usize).max(1)
+    }
+}
+
+/// Offsets of the comb's teeth along `axis` from `anchor` (before any wave):
+/// one tooth on the anchor and one every spacing from it, out to half a
+/// spacing from the walls. `axis` is the unit direction the teeth are lined
+/// up along (perpendicular to travel).
+pub fn comb_offsets(spec: &CombSpec, anchor: V2, axis: V2, tray: V2) -> Vec<f32> {
+    let s = spec.spacing.max(0.05);
+    // The tray's extent along the axis, from the anchor.
+    let corners = [V2::ZERO, V2::new(tray.x, 0.0), V2::new(0.0, tray.y), tray];
+    let ts = corners.map(|c| (c - anchor).dot(axis));
+    let lo = ts.iter().copied().fold(f32::INFINITY, f32::min) + 0.5 * s;
+    let hi = ts.iter().copied().fold(f32::NEG_INFINITY, f32::max) - 0.5 * s;
+    // A little slack so a tooth exactly half a spacing from a wall stays.
+    let eps = 1e-3 * s;
+    let first = ((lo - eps) / s).ceil() as i64;
+    let last = ((hi + eps) / s).floor() as i64;
+    (first..=last).map(|k| k as f32 * s).collect()
+}
+
+fn wave(spec: &CombSpec, travelled: f32) -> f32 {
+    if spec.wave_amp > 0.0 && spec.wave_len > 0.0 { spec.wave_amp * (std::f32::consts::TAU * travelled / spec.wave_len).sin() } else { 0.0 }
+}
+
+fn inside(p: V2, tray: V2) -> bool {
+    p.x > 0.0 && p.y > 0.0 && p.x < tray.x && p.y < tray.y
+}
+
+/// The teeth's moves while the comb's anchor goes from `a0` to `a1`. Each
+/// tooth keeps its place on the comb; teeth outside the tray are dropped.
+pub fn comb_moves(spec: &CombSpec, a0: V2, a1: V2, axis: V2, trav0: f32, trav1: f32, tray: V2) -> Vec<TineMove> {
+    let (w0, w1) = (wave(spec, trav0), wave(spec, trav1));
+    comb_offsets(spec, a0, axis, tray)
+        .into_iter()
+        .map(|t| TineMove { p0: a0 + axis * (t + w0), p1: a1 + axis * (t + w1), radius: spec.radius })
+        .filter(|m| inside(m.p0, tray) && inside(m.p1, tray))
+        .collect()
+}
+
+/// A flick of the ebru brush: a spray of drops with log-normal sizes,
+/// scattered around `center` with standard deviation `spread` (cm).
+/// Returns (position, volume in microlitres).
+pub fn sprinkle(rng: &mut fastrand::Rng, center: V2, spread: f32, count: usize, mean_ul: f32) -> Vec<(V2, f32)> {
+    let mut gauss = || {
+        let u = rng.f32().max(1e-7);
+        let v = rng.f32();
+        let r = (-2.0 * u.ln()).sqrt();
+        let a = std::f32::consts::TAU * v;
+        (r * a.cos(), r * a.sin())
+    };
+    (0..count)
+        .map(|_| {
+            let (gx, gy) = gauss();
+            let (gs, _) = gauss();
+            // Log-normal with sigma 0.5 and the given mean.
+            let vol = mean_ul * (0.5 * gs - 0.125).exp();
+            (center + V2::new(gx, gy) * spread, vol)
+        })
+        .collect()
+}
+
+/// Which way a pattern pass travels, as seen on screen (tray y points down).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heading {
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+impl Heading {
+    pub const ALL: [Heading; 4] = [Heading::Right, Heading::Left, Heading::Down, Heading::Up];
+
+    pub fn dir(self) -> V2 {
+        match self {
+            Heading::Right => V2::new(1.0, 0.0),
+            Heading::Left => V2::new(-1.0, 0.0),
+            Heading::Down => V2::new(0.0, 1.0),
+            Heading::Up => V2::new(0.0, -1.0),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Heading::Right => "right",
+            Heading::Left => "left",
+            Heading::Down => "down",
+            Heading::Up => "up",
+        }
+    }
+
+    /// Unit vector across the travel, pointing right or down.
+    fn side(self) -> V2 {
+        match self {
+            Heading::Right | Heading::Left => V2::new(0.0, 1.0),
+            Heading::Down | Heading::Up => V2::new(1.0, 0.0),
+        }
+    }
+
+    /// The tray's (length along, width across) the travel.
+    fn extent(self, tray: V2) -> (f32, f32) {
+        match self {
+            Heading::Right | Heading::Left => (tray.x, tray.y),
+            Heading::Down | Heading::Up => (tray.y, tray.x),
+        }
+    }
+
+    /// Start and end of a run along the travel, `margin` in from each wall.
+    fn run(self, len: f32, margin: f32) -> (f32, f32) {
+        match self {
+            Heading::Right | Heading::Down => (margin, len - margin),
+            Heading::Left | Heading::Up => (len - margin, margin),
+        }
+    }
+
+    /// The point `along` the travel and `across` it.
+    fn at(self, along: f32, across: f32) -> V2 {
+        let a = match self {
+            Heading::Right | Heading::Left => V2::new(1.0, 0.0),
+            Heading::Down | Heading::Up => V2::new(0.0, 1.0),
+        };
+        a * along + self.side() * across
+    }
+}
+
+/// Gel-git ("come-go"): lines `pitch` apart across the tray, each pulled
+/// once, every other one the opposite way, as a stylus zig-zagging down the
+/// tray would. A rake with a pin on every other line pulls them all
+/// `heading`, steps one line over and pulls back, so it takes two sweeps.
+pub fn gelgit(tray: V2, pitch: f32, margin: f32, heading: Heading, speed: f32, radius: f32) -> ToolRun {
+    let (len, width) = heading.extent(tray);
+    // An even number of lines, so the pins fill them all on the way back.
+    let pins = ((((width - 2.0 * margin) / pitch + 1.0) / 2.0).floor() as usize).max(1);
+    let first = 0.5 * (width - (2 * pins - 1) as f32 * pitch);
+    let (a, b) = heading.run(len, margin);
+    let path = vec![heading.at(a, first), heading.at(b, first), heading.at(b, first + pitch), heading.at(a, first + pitch)];
+    let offsets = (0..pins).map(|k| 2.0 * pitch * k as f32).collect();
+    ToolRun { player: PathPlayer::new(path), speed, teeth: Teeth::Pins { offsets, radius }, axis: heading.side() }
+}
+
+/// An outward Archimedean spiral (şal and bülbül yuvası patterns).
+pub fn spiral_path(center: V2, r_max: f32, turns: f32) -> Vec<V2> {
+    let steps = (turns * 96.0) as usize;
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let a = t * turns * std::f32::consts::TAU;
+            center + V2::new(a.cos(), a.sin()) * (t * r_max)
+        })
+        .collect()
+}
+
+/// One pass of the comb from wall to wall, heading `heading`, its teeth
+/// centred across the tray.
+pub fn comb_pass(tray: V2, margin: f32, heading: Heading, speed: f32, spec: CombSpec) -> ToolRun {
+    let (len, width) = heading.extent(tray);
+    let n = spec.teeth_across(width);
+    // The comb's anchor rides on its first tooth.
+    let first = 0.5 * (width - (n - 1) as f32 * spec.spacing);
+    let (a, b) = heading.run(len, margin);
+    let path = vec![heading.at(a, first), heading.at(b, first)];
+    ToolRun { player: PathPlayer::new(path), speed, teeth: Teeth::Comb(spec), axis: heading.side() }
+}
+
+/// Walks a polyline at a fixed speed.
+#[derive(Clone, Debug)]
+pub struct PathPlayer {
+    pub path: Vec<V2>,
+    seg: usize,
+    along: f32,
+    pub travelled: f32,
+}
+
+impl PathPlayer {
+    pub fn new(path: Vec<V2>) -> Self {
+        PathPlayer { path, seg: 0, along: 0.0, travelled: 0.0 }
+    }
+
+    pub fn done(&self) -> bool {
+        self.seg + 1 >= self.path.len()
+    }
+
+    /// Advances by `dist`; returns the new position.
+    pub fn advance(&mut self, mut dist: f32) -> V2 {
+        while !self.done() && dist > 0.0 {
+            let a = self.path[self.seg];
+            let b = self.path[self.seg + 1];
+            let l = a.dist(b);
+            let left = l - self.along;
+            if dist < left {
+                self.along += dist;
+                self.travelled += dist;
+                dist = 0.0;
+            } else {
+                dist -= left;
+                self.travelled += left;
+                self.seg += 1;
+                self.along = 0.0;
+            }
+        }
+        self.pos()
+    }
+
+    pub fn pos(&self) -> V2 {
+        if self.done() {
+            return self.path.last().copied().unwrap_or(V2::ZERO);
+        }
+        let a = self.path[self.seg];
+        let b = self.path[self.seg + 1];
+        let l = a.dist(b).max(1e-9);
+        a.lerp(b, self.along / l)
+    }
+
+    /// Direction of the current segment.
+    pub fn dir(&self) -> V2 {
+        let i = self.seg.min(self.path.len().saturating_sub(2));
+        if self.path.len() < 2 {
+            return V2::new(1.0, 0.0);
+        }
+        (self.path[i + 1] - self.path[i]).norm()
+    }
+}
+
+/// What a [`ToolRun`] drags through the bath.
+#[derive(Clone, Debug)]
+enum Teeth {
+    /// A comb as wide as the tray.
+    Comb(CombSpec),
+    /// Pins at fixed offsets along the axis from the anchor.
+    Pins { offsets: Vec<f32>, radius: f32 },
+}
+
+/// A tool travelling along a path on its own: the macros, and scripted
+/// scenarios.
+#[derive(Clone, Debug)]
+pub struct ToolRun {
+    player: PathPlayer,
+    /// cm/s
+    pub speed: f32,
+    teeth: Teeth,
+    /// Direction the teeth are lined up along; fixed for the whole run.
+    axis: V2,
+}
+
+impl ToolRun {
+    /// A single stylus following `path`.
+    pub fn stylus(path: Vec<V2>, speed: f32, radius: f32) -> Self {
+        let player = PathPlayer::new(path);
+        let axis = player.dir().perp();
+        ToolRun { player, speed, teeth: Teeth::Pins { offsets: vec![0.0], radius }, axis }
+    }
+
+    pub fn done(&self) -> bool {
+        self.player.done()
+    }
+
+    /// The tines' moves over the next `dt` seconds.
+    pub fn frame(&mut self, dt: f32, tray: V2) -> Vec<TineMove> {
+        let a0 = self.player.pos();
+        let t0 = self.player.travelled;
+        let a1 = self.player.advance(self.speed * dt);
+        let t1 = self.player.travelled;
+        match &self.teeth {
+            Teeth::Comb(spec) => comb_moves(spec, a0, a1, self.axis, t0, t1, tray),
+            Teeth::Pins { offsets, radius } => offsets
+                .iter()
+                .map(|&t| TineMove { p0: a0 + self.axis * t, p1: a1 + self.axis * t, radius: *radius })
+                .filter(|m| inside(m.p0, tray) && inside(m.p1, tray))
+                .collect(),
+        }
+    }
+}
+
+/// Slowly wandering air currents: a divergence-free force from a few drifting
+/// Fourier modes of a stream function.
+#[derive(Clone, Debug)]
+pub struct Drafts {
+    modes: Vec<(V2, f32, f32, f32)>, // wavevector, amplitude, phase, phase speed
+}
+
+impl Drafts {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = fastrand::Rng::with_seed(seed);
+        let modes = (0..6)
+            .map(|_| {
+                let wl = 10.0 + 25.0 * rng.f32();
+                let ang = rng.f32() * std::f32::consts::TAU;
+                let k = V2::new(ang.cos(), ang.sin()) * (std::f32::consts::TAU / wl);
+                let amp = 0.5 + rng.f32();
+                let phase = rng.f32() * std::f32::consts::TAU;
+                let speed = 0.05 + 0.25 * rng.f32();
+                (k, amp, phase, speed)
+            })
+            .collect();
+        Drafts { modes }
+    }
+
+    /// Acceleration at `p` and time `t`, cm/s^2, for unit strength.
+    pub fn accel(&self, p: V2, t: f32) -> V2 {
+        // psi = sum a sin(k.p + phi); force = (dpsi/dy, -dpsi/dx).
+        let mut f = V2::ZERO;
+        for &(k, a, ph, w) in &self.modes {
+            let c = (k.dot(p) + ph + w * t).cos() * a / k.len();
+            f += V2::new(k.y, -k.x) * c;
+        }
+        f * 0.35
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TRAY: V2 = V2::new(50.0, 35.0);
+
+    /// Each tooth's position across the travel, from the first frame.
+    fn teeth(run: &mut ToolRun, heading: Heading) -> Vec<f32> {
+        let side = heading.side();
+        let mut t: Vec<f32> = run.frame(1e-3, TRAY).iter().map(|m| m.p0.dot(side)).collect();
+        t.sort_by(f32::total_cmp);
+        t
+    }
+
+    #[test]
+    fn a_comb_pass_spans_the_tray_centred() {
+        for spacing in [0.4, 1.5, 2.2, 3.3, 6.0] {
+            for h in Heading::ALL {
+                let spec = CombSpec { spacing, ..Default::default() };
+                let width = h.extent(TRAY).1;
+                let ts = teeth(&mut comb_pass(TRAY, 0.8, h, 10.0, spec), h);
+                assert_eq!(ts.len(), spec.teeth_across(width), "{h:?} {spacing}");
+                let (lo, hi) = (ts[0], width - ts[ts.len() - 1]);
+                assert!((lo - hi).abs() < 1e-3, "{h:?} {spacing}: margins {lo} and {hi}");
+                assert!(lo >= 0.5 * spacing - 1e-3 && lo < spacing, "{h:?} {spacing}: margin {lo}");
+                for w in ts.windows(2) {
+                    assert!((w[1] - w[0] - spacing).abs() < 1e-3);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_comb_has_a_tooth_where_it_starts() {
+        let spec = CombSpec { spacing: 2.0, ..Default::default() };
+        let anchor = V2::new(20.0, 3.3);
+        let ts: Vec<f32> = comb_offsets(&spec, anchor, V2::new(0.0, 1.0), TRAY).iter().map(|t| anchor.y + t).collect();
+        assert!(ts.iter().any(|&y| (y - anchor.y).abs() < 1e-4));
+        assert!(ts[0] >= 1.0 - 1e-3 && ts[0] < 3.0, "{ts:?}");
+        assert!(*ts.last().unwrap() <= TRAY.y - 1.0 + 1e-3, "{ts:?}");
+        assert_eq!(ts.len(), 17);
+    }
+
+    #[test]
+    fn gelgit_pulls_every_line_once_each_way_in_turn() {
+        for h in Heading::ALL {
+            let mut run = gelgit(TRAY, 2.5, 1.0, h, 20.0, 0.1);
+            let side = h.side();
+            // The way the arrow points.
+            let fwd = h.dir();
+            let mut moves = Vec::new();
+            let mut sweeps = 0;
+            while !run.done() {
+                let frame = run.frame(1.0 / 60.0, TRAY);
+                sweeps = sweeps.max(frame.len());
+                moves.extend(frame);
+            }
+            // The lines are where the moves run straight along the travel.
+            let mut lines: Vec<(f32, f32)> = Vec::new();
+            for m in &moves {
+                let c = m.p0.dot(side);
+                if (m.p1 - m.p0).dot(side).abs() < 1e-6 && !lines.iter().any(|l| (l.0 - c).abs() < 1e-3) {
+                    lines.push((c, 0.0));
+                }
+            }
+            // Travel along each line; a frame that turns a corner cuts it,
+            // and counts for the line it starts or ends on.
+            for m in &moves {
+                let on = |p: V2| lines.iter().position(|l| (l.0 - p.dot(side)).abs() < 1e-3);
+                if let Some(k) = on(m.p0).or(on(m.p1)) {
+                    lines[k].1 += (m.p1 - m.p0).dot(fwd);
+                }
+            }
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (len, width) = h.extent(TRAY);
+            assert_eq!(lines.len() % 2, 0, "{h:?}");
+            assert_eq!(sweeps, lines.len() / 2, "{h:?}: a pin for every other line");
+            assert!(lines.len() as f32 * 2.5 > width - 2.0 - 2.5 * 2.0, "{h:?}: {} lines", lines.len());
+            for (k, &(c, along)) in lines.iter().enumerate() {
+                assert!(c > 0.5 && c < width - 0.5, "{h:?}: line at {c}");
+                let want = if k % 2 == 0 { 1.0 } else { -1.0 } * (len - 2.0);
+                assert!((along - want).abs() < 1e-2, "{h:?} line {k}: {along} vs {want}");
+            }
+            let (lo, hi) = (lines[0].0, width - lines[lines.len() - 1].0);
+            assert!((lo - hi).abs() < 1e-3, "{h:?}: not centred");
+        }
+    }
+}
