@@ -192,15 +192,60 @@ pub fn gelgit(tray: V2, pitch: f32, margin: f32, heading: Heading, speed: f32, r
     ToolRun::new(path, speed, Teeth::Pins { offsets, radius }, heading.side())
 }
 
-/// Where the tips of a row of `n` pipettes `gap` apart hang, centred on
-/// `center` and turned `angle` degrees from lying left to right (clockwise
-/// on screen, as the tray's y runs down).
-pub fn pipette_tips(center: V2, n: usize, gap: f32, angle: f32) -> Vec<V2> {
-    let n = n.max(1);
-    let a = angle.to_radians();
-    let along = V2::new(a.cos(), a.sin());
-    let mid = 0.5 * (n - 1) as f32;
-    (0..n).map(|k| center + along * ((k as f32 - mid) * gap)).collect()
+/// How the pipettes of a multi-pipette are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Row,
+    Ring,
+}
+
+/// Pipettes dripping at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pipettes {
+    pub count: usize,
+    pub layout: Layout,
+    /// cm between neighbours in a row.
+    pub gap: f32,
+    /// cm from the middle of a ring to each of its pipettes.
+    pub radius: f32,
+    /// Degrees the set is turned, clockwise on screen as the tray's y runs
+    /// down: at 0 a row lies left to right and a ring has a pipette to the
+    /// right of its middle.
+    pub angle: f32,
+    /// One more pipette in the middle of a ring.
+    pub middle: bool,
+}
+
+impl Default for Pipettes {
+    fn default() -> Self {
+        Pipettes { count: 1, layout: Layout::Row, gap: 4.0, radius: 5.0, angle: 0.0, middle: false }
+    }
+}
+
+impl Pipettes {
+    /// Where the tips hang with the set centred on `center`; a single
+    /// pipette hangs there.
+    pub fn tips(&self, center: V2) -> Vec<V2> {
+        let n = self.count.max(1);
+        if n == 1 {
+            return vec![center];
+        }
+        let turn = self.angle.to_radians();
+        match self.layout {
+            Layout::Row => {
+                let along = V2::new(turn.cos(), turn.sin());
+                let mid = 0.5 * (n - 1) as f32;
+                (0..n).map(|k| center + along * ((k as f32 - mid) * self.gap)).collect()
+            }
+            Layout::Ring => {
+                let ring = (0..n).map(|k| {
+                    let a = turn + k as f32 / n as f32 * std::f32::consts::TAU;
+                    center + V2::new(a.cos(), a.sin()) * self.radius
+                });
+                self.middle.then_some(center).into_iter().chain(ring).collect()
+            }
+        }
+    }
 }
 
 /// An outward Archimedean spiral from the tray's centre (şal and bülbül
@@ -514,9 +559,10 @@ mod tests {
     #[test]
     fn pipettes_hang_in_a_row_centred_on_the_cursor() {
         let c = V2::new(20.0, 15.0);
-        assert_eq!(pipette_tips(c, 1, 5.0, 33.0), vec![c]);
+        let row = |count, gap, angle| Pipettes { count, gap, angle, ..Default::default() }.tips(c);
+        assert_eq!(row(1, 5.0, 33.0), vec![c]);
         for (n, gap, angle) in [(2, 1.0, 0.0), (4, 3.0, 0.0), (5, 2.5, 90.0), (7, 0.5, 135.0)] {
-            let tips = pipette_tips(c, n, gap, angle);
+            let tips = row(n, gap, angle);
             assert_eq!(tips.len(), n);
             let mean = tips.iter().fold(V2::ZERO, |m, &t| m + t) / n as f32;
             assert!(mean.dist(c) < 1e-4, "{n} tips centred on {mean:?}");
@@ -528,8 +574,30 @@ mod tests {
             }
         }
         // Upright, the row runs down the screen.
-        let up = pipette_tips(c, 3, 4.0, 90.0);
+        let up = row(3, 4.0, 90.0);
         assert!((up[0] - V2::new(20.0, 11.0)).len() < 1e-4 && (up[2] - V2::new(20.0, 19.0)).len() < 1e-4, "{up:?}");
+    }
+
+    #[test]
+    fn pipettes_hang_evenly_around_a_ring() {
+        let c = V2::new(20.0, 15.0);
+        for (n, radius, angle, middle) in [(2, 3.0, 0.0, false), (5, 4.0, 30.0, true), (12, 9.0, 200.0, false)] {
+            let set = Pipettes { count: n, layout: Layout::Ring, radius, angle, middle, ..Default::default() };
+            let tips = set.tips(c);
+            assert_eq!(tips.len(), n + middle as usize);
+            let (mid, ring) = tips.split_at(middle as usize);
+            assert!(mid.iter().all(|&t| t == c));
+            let a = angle.to_radians();
+            assert!(ring[0].dist(c + V2::new(a.cos(), a.sin()) * radius) < 1e-4, "{:?} first", ring[0]);
+            let chord = 2.0 * radius * (std::f32::consts::PI / n as f32).sin();
+            for k in 0..n {
+                assert!((ring[k].dist(c) - radius).abs() < 1e-4);
+                assert!((ring[k].dist(ring[(k + 1) % n]) - chord).abs() < 1e-3, "{n}: neighbours {k}");
+            }
+        }
+        // One pipette hangs at the cursor whatever the layout.
+        let one = Pipettes { count: 1, layout: Layout::Ring, middle: true, ..Default::default() };
+        assert_eq!(one.tips(c), vec![c]);
     }
 
     #[test]

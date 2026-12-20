@@ -10,7 +10,7 @@ use crate::sim::geom::V2;
 use crate::sim::paint::{
     Dispersant, H_REF, OPACITY_MAX, OPACITY_MIN, Paint, Pigment, hex_linear, linear_to_srgb, pigment_presets, srgb_to_linear,
 };
-use crate::sim::tools::{self, CombSpec, Heading, ToolRun};
+use crate::sim::tools::{self, CombSpec, Heading, Layout, Pipettes, ToolRun};
 use crate::sim::{DropPlan, DropRequest, Planner, SimEvent, tray_size};
 use crate::wheel::{self, Hsv};
 use eframe::egui::{self, Color32, Pos2, Stroke, pos2, vec2};
@@ -69,7 +69,7 @@ impl Tool {
         match self {
             Tool::Pipette => {
                 "Click to drop paint; hold longer for a bigger drop. Shift drops on the last drop's centre. With several \
-                 pipettes the wheel turns the row (Shift for fine steps) and Ctrl+wheel zooms."
+                 pipettes the wheel turns them (Shift for fine steps) and Ctrl+wheel zooms."
             }
             Tool::Brush => "Click to flick a spray of drops from the brush (ebru fırçası); drag to keep flicking.",
             Tool::Stylus => "Drag to draw the stylus (biz) through the bath. Shift keeps it straight.",
@@ -141,12 +141,9 @@ pub struct App {
     tool: Tool,
     // Tool settings.
     drop_ul: f32,
-    /// How many pipettes drip at once, in a row `pipette_gap` cm apart and
-    /// turned `pipette_angle` degrees.
-    pipette_count: usize,
-    pipette_gap: f32,
-    pipette_angle: f32,
-    /// Wheel notches not yet a whole step of the pipette row's turn.
+    /// The pipettes that drip at once.
+    pipettes: Pipettes,
+    /// Wheel notches not yet a whole step of the pipettes' turn.
     wheel_rest: f32,
     alternate: bool,
     next_clear: bool,
@@ -250,9 +247,7 @@ impl App {
             user_view: false,
             tool: Tool::Pipette,
             drop_ul: 12.0,
-            pipette_count: 1,
-            pipette_gap: 4.0,
-            pipette_angle: 0.0,
+            pipettes: Pipettes::default(),
             wheel_rest: 0.0,
             alternate: false,
             next_clear: false,
@@ -345,16 +340,16 @@ impl App {
 
     /// Where the pipettes' tips hang with the row centred on `center`.
     fn tips(&self, center: V2) -> Vec<V2> {
-        tools::pipette_tips(center, self.pipette_count, self.pipette_gap, self.pipette_angle)
+        self.pipettes.tips(center)
     }
 
-    /// Whether the wheel turns the pipette row rather than zooming.
+    /// Whether the wheel turns the pipettes rather than zooming.
     fn wheel_turns(&self) -> bool {
-        self.tool == Tool::Pipette && self.pipette_count > 1
+        self.tool == Tool::Pipette && self.pipettes.count > 1
     }
 
-    /// Turns the pipette row with the mouse wheel, 15° a notch or 1° with
-    /// Shift; rolling it towards you turns the row clockwise.
+    /// Turns the pipettes with the mouse wheel, 15° a notch or 1° with
+    /// Shift; rolling it towards you turns them clockwise.
     fn turn_pipettes(&mut self, ctx: &egui::Context) {
         let line = ctx.options(|o| o.input_options.line_scroll_speed);
         let (notches, fine) = ctx.input(|i| {
@@ -378,7 +373,7 @@ impl App {
         if steps != 0.0 {
             self.wheel_rest -= steps;
             let step = if fine { 1.0 } else { 15.0 };
-            self.pipette_angle = (self.pipette_angle - steps * step).rem_euclid(180.0);
+            self.pipettes.angle = (self.pipettes.angle - steps * step).rem_euclid(360.0);
         }
     }
 
@@ -725,14 +720,28 @@ impl App {
         match self.tool {
             Tool::Pipette => {
                 ui.add(egui::Slider::new(&mut self.drop_ul, 0.5..=40.0).logarithmic(true).text("drop µL"));
-                ui.add(egui::Slider::new(&mut self.pipette_count, 1..=12).text("pipettes"))
-                    .on_hover_text("A row of pipettes, all dripping the chosen paint at once");
-                ui.add_enabled_ui(self.pipette_count > 1, |ui| {
-                    ui.add(egui::Slider::new(&mut self.pipette_gap, 0.5..=15.0).logarithmic(true).text("gap cm"))
-                        .on_hover_text("Distance between neighbouring pipettes");
-                    ui.add(egui::Slider::new(&mut self.pipette_angle, 0.0..=180.0).fixed_decimals(0).text("angle °")).on_hover_text(
-                        "Which way the row lies. Over the tray the mouse wheel turns it, 15° a notch or 1° with Shift; \
-                             Ctrl+wheel zooms.",
+                let set = &mut self.pipettes;
+                ui.add(egui::Slider::new(&mut set.count, 1..=12).text("pipettes"))
+                    .on_hover_text("Several pipettes, all dripping the chosen paint at once");
+                ui.add_enabled_ui(set.count > 1, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut set.layout, Layout::Row, "Row").on_hover_text("Pipettes in a line");
+                        ui.selectable_value(&mut set.layout, Layout::Ring, "Ring").on_hover_text("Pipettes around a circle");
+                    });
+                    match set.layout {
+                        Layout::Row => {
+                            ui.add(egui::Slider::new(&mut set.gap, 0.5..=15.0).logarithmic(true).text("gap cm"))
+                                .on_hover_text("Distance between neighbouring pipettes");
+                        }
+                        Layout::Ring => {
+                            ui.add(egui::Slider::new(&mut set.radius, 0.5..=15.0).logarithmic(true).text("radius cm"))
+                                .on_hover_text("Distance from the ring's middle to each pipette");
+                            ui.checkbox(&mut set.middle, "One in the middle");
+                        }
+                    }
+                    ui.add(egui::Slider::new(&mut set.angle, 0.0..=360.0).fixed_decimals(0).text("angle °")).on_hover_text(
+                        "How far the pipettes are turned. Over the tray the mouse wheel turns them, 15° a notch or 1° \
+                         with Shift; Ctrl+wheel zooms.",
                     );
                 });
                 ui.checkbox(&mut self.alternate, "Alternate with clear")
@@ -1428,10 +1437,16 @@ impl App {
                 if let Some(p) = pos {
                     let plan = self.planner.plan(&self.pipette_paint(), self.pipette_volume(held));
                     let tips = self.tips(p);
-                    if tips.len() > 1 {
-                        // The bar the pipettes hang from.
-                        let bar = Stroke::new(1.0, ink.gamma_multiply(0.45));
-                        painter.line_segment([screen(tips[0]), screen(tips[tips.len() - 1])], bar);
+                    // The frame the pipettes hang from.
+                    let frame = Stroke::new(1.0, ink.gamma_multiply(0.45));
+                    match self.pipettes.layout {
+                        _ if tips.len() < 2 => {}
+                        Layout::Row => {
+                            painter.line_segment([screen(tips[0]), screen(tips[tips.len() - 1])], frame);
+                        }
+                        Layout::Ring => {
+                            painter.circle_stroke(screen(p), len(self.pipettes.radius), frame);
+                        }
                     }
                     for t in tips {
                         let c = screen(t);
@@ -1663,9 +1678,7 @@ mod tests {
         // drops at once; the wheel turns the row instead of zooming.
         {
             let st = h.state_mut();
-            st.pipette_count = 3;
-            st.pipette_gap = 5.0;
-            st.pipette_angle = 0.0;
+            st.pipettes = Pipettes { count: 3, gap: 5.0, ..Default::default() };
         }
         let centre = V2::new(0.12 * tray.x, 0.5 * tray.y);
         let at = h.state().tray_to_screen(centre);
@@ -1683,7 +1696,7 @@ mod tests {
             h.step();
         }
         wait(&mut h, 0.3);
-        assert_eq!(h.state().pipette_angle, 90.0, "six notches should turn the row upright");
+        assert_eq!(h.state().pipettes.angle, 90.0, "six notches should turn the row upright");
         assert_eq!(h.state().camera.scale, scale, "the wheel zoomed instead of turning the row");
         let films = h.state().readouts.films;
         pipette(&mut h, centre, 0.05);
@@ -1692,7 +1705,18 @@ mod tests {
         h.event(egui::Event::PointerMoved(at));
         wait(&mut h, 0.2);
         save(&mut h, "1b_pipette_row");
-        h.state_mut().pipette_count = 1;
+
+        // A ring of six with one in the middle drips seven.
+        h.state_mut().pipettes = Pipettes { count: 6, layout: Layout::Ring, radius: 3.5, middle: true, ..Default::default() };
+        let centre = V2::new(0.86 * tray.x, 0.3 * tray.y);
+        let films = h.state().readouts.films;
+        pipette(&mut h, centre, 0.05);
+        wait(&mut h, 1.0);
+        assert_eq!(h.state().readouts.films, films + 7, "a ring of six and one in the middle, seven drops");
+        h.event(egui::Event::PointerMoved(h.state().tray_to_screen(centre)));
+        wait(&mut h, 0.2);
+        save(&mut h, "1c_pipette_ring");
+        h.state_mut().pipettes = Pipettes::default();
 
         // Brush: two flicks of a second colour.
         h.state_mut().selected = 2;

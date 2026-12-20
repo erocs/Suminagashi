@@ -10,12 +10,13 @@ use crate::sim::bath::{BathKind, BathParams};
 use crate::sim::geom::V2;
 use crate::sim::paint::{Dispersant, Paint};
 use crate::sim::pinch::Pinched;
-use crate::sim::tools::{self, CombSpec, Heading, ToolRun};
+use crate::sim::tools::{self, CombSpec, Heading, Layout, Pipettes, ToolRun};
 use crate::sim::{DropRequest, SimEvent, SimInput, Simulation, Stats, WindBlob, tray_size};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub const NAMES: [&str; 10] = ["rings", "row-rings", "breath", "battal", "gelgit-comb", "bouquet", "spiral", "round-rect", "sink", "pale"];
+pub const NAMES: [&str; 11] =
+    ["rings", "row-rings", "ring-rings", "breath", "battal", "gelgit-comb", "bouquet", "spiral", "round-rect", "sink", "pale"];
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -166,6 +167,17 @@ fn rings(s: &mut Script) {
     s.wait(1.0);
 }
 
+/// Drips `ink` then `clear` from every pipette at `tips`, `rounds` times.
+fn alternate(s: &mut Script, tips: &[V2], ink: &Arc<Paint>, clear: &Arc<Paint>, rounds: usize) {
+    for _ in 0..rounds {
+        s.drops(tips, 3.0, ink);
+        s.wait(0.3);
+        s.drops(tips, 3.0, clear);
+        s.wait(0.3);
+    }
+    s.wait(1.0);
+}
+
 fn battal(s: &mut Script) {
     // Each colour carries more gall than the one before, so it opens up and
     // squeezes the earlier colours into veins.
@@ -200,14 +212,18 @@ fn script(name: &str) -> Result<Script, String> {
             let mut s = Script::new(BathKind::Water, 7);
             let sumi = Arc::new(preset("Sumi"));
             let clear = Arc::new(preset("Clear"));
-            let tips = tools::pipette_tips(tray_size() * 0.5, 5, 8.5, 0.0);
-            for _ in 0..12 {
-                s.drops(&tips, 3.0, &sumi);
-                s.wait(0.3);
-                s.drops(&tips, 3.0, &clear);
-                s.wait(0.3);
-            }
-            s.wait(1.0);
+            let tips = Pipettes { count: 5, gap: 8.5, ..Default::default() }.tips(tray_size() * 0.5);
+            alternate(&mut s, &tips, &sumi, &clear, 12);
+            s
+        }
+        "ring-rings" => {
+            // Six pipettes around a ring and one in its middle: the middle set
+            // presses the ring's sets into petals.
+            let mut s = Script::new(BathKind::Water, 8);
+            let sumi = Arc::new(preset("Sumi"));
+            let clear = Arc::new(preset("Clear"));
+            let set = Pipettes { count: 6, layout: Layout::Ring, radius: 8.0, angle: 90.0, middle: true, ..Default::default() };
+            alternate(&mut s, &set.tips(tray_size() * 0.5), &sumi, &clear, 10);
             s
         }
         "breath" => {
