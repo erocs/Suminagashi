@@ -192,26 +192,34 @@ pub fn gelgit(tray: V2, pitch: f32, margin: f32, heading: Heading, speed: f32, r
     ToolRun { player: PathPlayer::new(path), speed, teeth: Teeth::Pins { offsets, radius }, axis: heading.side() }
 }
 
-/// An outward spiral from the tray's centre to its walls (şal and bülbül
-/// yuvası patterns). Its turns are `pitch` apart top to bottom, wider side
-/// to side, and grow from round at the centre to the shape of the tray. It
-/// ends with a lap of the tray `margin` in from every wall, as a spiral
-/// left open would stop short of some.
-pub fn spiral_path(tray: V2, pitch: f32, margin: f32) -> Vec<V2> {
+/// An outward spiral from the tray's centre (şal and bülbül yuvası
+/// patterns), its turns `pitch` apart across the tray's short side.
+/// `size` is how far out it goes: at 1 it grows from round at the centre to
+/// the shape of the tray, `margin` in from every wall, its turns wider
+/// along the long side; smaller spirals are smaller and rounder. It ends
+/// with a lap around its outer edge, as a spiral left open would stop short
+/// of it on some sides.
+pub fn spiral_path(tray: V2, pitch: f32, margin: f32, size: f32) -> Vec<V2> {
     const PER_TURN: usize = 360;
+    let size = size.clamp(0.02, 1.0);
     let c = tray * 0.5;
     let half = c - V2::new(margin, margin);
-    let turns = (half.x.min(half.y) / pitch).max(1.0);
+    let short = half.x.min(half.y);
+    // Round when small, stretching to the tray's shape at full size.
+    let reach = |h: f32| short * size + (h - short) * size * size;
+    let outer = V2::new(reach(half.x), reach(half.y));
+    let square = 6.0 * size * size;
+    let turns = (short * size / pitch).max(1.0);
     let steps = (turns * PER_TURN as f32) as usize;
     (0..=steps + PER_TURN)
         .map(|i| {
             let along = i as f32 / steps as f32;
             let t = along.min(1.0);
             let a = along * turns * std::f32::consts::TAU;
-            // A superellipse, 2 an ellipse, squarer as it rises to 8.
-            let e = 2.0 / (2.0 + 6.0 * t);
+            // A superellipse, 2 an ellipse, squarer as it rises.
+            let e = 2.0 / (2.0 + square * t);
             let s = |u: f32| u.signum() * u.abs().powf(e);
-            c + V2::new(half.x * s(a.cos()), half.y * s(a.sin())) * t
+            c + V2::new(outer.x * s(a.cos()), outer.y * s(a.sin())) * t
         })
         .collect()
 }
@@ -417,24 +425,29 @@ mod tests {
     }
 
     #[test]
-    fn the_spiral_fills_the_tray() {
-        for pitch in [0.8, 2.5, 6.0] {
-            let path = spiral_path(TRAY, pitch, 1.5);
-            let c = TRAY * 0.5;
+    fn the_spiral_fills_the_tray_or_as_much_as_asked() {
+        let c = TRAY * 0.5;
+        let (half, m) = (c - V2::new(1.5, 1.5), 1.5);
+        for (pitch, size) in [(0.8, 1.0), (2.5, 1.0), (6.0, 1.0), (2.5, 0.6), (1.0, 0.25)] {
+            let path = spiral_path(TRAY, pitch, m, size);
             assert!(path[0].dist(c) < 1e-4);
-            // Out to 1.5 cm from every wall, never closer.
+            // Out to its size on every side, centred, never further.
             let (mut lo, mut hi) = (TRAY, V2::ZERO);
             for p in &path {
                 lo = V2::new(lo.x.min(p.x), lo.y.min(p.y));
                 hi = V2::new(hi.x.max(p.x), hi.y.max(p.y));
             }
-            for (got, want) in [(lo.x, 1.5), (lo.y, 1.5), (TRAY.x - hi.x, 1.5), (TRAY.y - hi.y, 1.5)] {
-                assert!((got - want).abs() < 0.05, "{pitch}: {got} from a wall");
+            let ry = half.y * size;
+            let rx = ry + (half.x - half.y) * size * size;
+            for (got, want) in [(c.x - lo.x, rx), (hi.x - c.x, rx), (c.y - lo.y, ry), (hi.y - c.y, ry)] {
+                assert!((got - want).abs() < 0.05, "{pitch} {size}: reached {got}, not {want}");
             }
-            // Into the corners.
-            for k in [V2::ZERO, V2::new(TRAY.x, 0.0), V2::new(0.0, TRAY.y), TRAY] {
-                let near = path.iter().map(|p| p.dist(k)).fold(f32::INFINITY, f32::min);
-                assert!(near < 5.0, "{pitch}: {near} cm short of the corner {k:?}");
+            // At full size, into the corners.
+            if size == 1.0 {
+                for k in [V2::ZERO, V2::new(TRAY.x, 0.0), V2::new(0.0, TRAY.y), TRAY] {
+                    let near = path.iter().map(|p| p.dist(k)).fold(f32::INFINITY, f32::min);
+                    assert!(near < 5.0, "{pitch}: {near} cm short of the corner {k:?}");
+                }
             }
             // Turns a pitch apart straight down from the centre.
             let mut down: Vec<f32> = path.windows(2).filter(|w| w[0].y > c.y && w[0].x > c.x && w[1].x <= c.x).map(|w| w[0].y).collect();
@@ -442,10 +455,10 @@ mod tests {
             let gaps: Vec<f32> = down.windows(2).map(|g| g[1] - g[0]).collect();
             let (last, gaps) = gaps.split_last().unwrap();
             for g in gaps {
-                assert!((g - pitch).abs() < 0.1 * pitch, "{pitch}: turns {g} apart");
+                assert!((g - pitch).abs() < 0.1 * pitch, "{pitch} {size}: turns {g} apart");
             }
-            assert!(*last < 1.1 * pitch, "{pitch}: the closing lap is {last} out");
-            assert!(down.len() as f32 >= (TRAY.y / 2.0 - 1.5) / pitch - 1.0, "{pitch}: {} turns", down.len());
+            assert!(*last < 1.1 * pitch, "{pitch} {size}: the closing lap is {last} out");
+            assert!(down.len() as f32 >= ry / pitch - 1.0, "{pitch} {size}: {} turns", down.len());
         }
     }
 

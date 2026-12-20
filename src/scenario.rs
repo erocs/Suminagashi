@@ -222,7 +222,7 @@ fn script(name: &str) -> Result<Script, String> {
             let mut s = Script::new(BathKind::Carrageenan, 6);
             battal(&mut s);
             let speed = s.sim.bath.tool_speed * 0.8;
-            s.tool(ToolRun::stylus(tools::spiral_path(tray_size(), 2.5, 1.5), speed, 0.1));
+            s.tool(ToolRun::stylus(tools::spiral_path(tray_size(), 2.5, 1.5, 1.0), speed, 0.1));
             s.wait(1.0);
             s
         }

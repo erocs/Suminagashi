@@ -148,6 +148,8 @@ pub struct App {
     breath_gain: f32,
     breath_radius: f32,
     macro_pitch: f32,
+    /// How far out the spiral pattern goes, % of the way to the walls.
+    spiral_size: f32,
     // Paints and bath.
     palette: Vec<Arc<Paint>>,
     selected: usize,
@@ -248,6 +250,7 @@ impl App {
             breath_gain: 2.0,
             breath_radius: 2.5,
             macro_pitch: 2.5,
+            spiral_size: 100.0,
             palette,
             selected: 0,
             mix: Hsv { h: 0.6, s: 0.6, v: 0.7 },
@@ -725,12 +728,16 @@ impl App {
         }
         self.comb_spacing(ui);
         ui.add_space(4.0);
-        let tip = "Şal / bülbül yuvası: a spiral from the centre out to the walls, then once around the tray. Its turns \
-                   are a line pitch apart top to bottom, wider side to side.";
+        let tip = "Şal / bülbül yuvası: a spiral from the centre out, then once around its edge. Its turns are a line \
+                   pitch apart.";
         if ui.add_enabled(!busy, egui::Button::new("Spiral")).on_hover_text(tip).clicked() {
-            let path = tools::spiral_path(tray, self.macro_pitch, 1.5);
+            let path = tools::spiral_path(tray, self.macro_pitch, 1.5, self.spiral_size / 100.0);
             self.start_macro(ToolRun::stylus(path, speed, self.stylus_radius));
         }
+        ui.add(egui::Slider::new(&mut self.spiral_size, 10.0..=100.0).text("spiral size %")).on_hover_text(
+            "How far out the spiral goes. At 100% it fills the tray, its turns squaring off to the walls; \
+             smaller spirals are rounder.",
+        );
     }
 
     fn paints_panel(&mut self, ui: &mut egui::Ui) {
@@ -1622,6 +1629,26 @@ mod tests {
         assert!(st.readouts.macro_running, "the comb pass did not start");
         assert_eq!(st.tines.len(), (tray.x / 10.0) as usize, "teeth {:?}", st.tines);
         save(&mut h, "5c_wide_comb");
+        h.key_press(egui::Key::Escape);
+        wait(&mut h, 0.2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        wait(&mut h, 0.3);
+
+        // A small spiral stays in the middle.
+        h.state_mut().spiral_size = 30.0;
+        h.get_by_label("Spiral").click();
+        let mut out = V2::ZERO;
+        for _ in 0..8 {
+            wait(&mut h, 0.25);
+            for t in &h.state().tines {
+                let d = *t - tray * 0.5;
+                out = V2::new(out.x.max(d.x.abs()), out.y.max(d.y.abs()));
+            }
+        }
+        assert!(h.state().readouts.macro_running, "the spiral did not start or ended early");
+        let ry = 0.3 * (0.5 * tray.y - 1.5);
+        assert!(out.y > 0.5 * ry && out.y < ry + 0.2, "the spiral went {out:?} out, its size is {ry} high");
+        save(&mut h, "5d_small_spiral");
         h.key_press(egui::Key::Escape);
         wait(&mut h, 0.2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
